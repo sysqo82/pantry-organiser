@@ -30,8 +30,12 @@ interface PantryDao {
     @Delete
     suspend fun deleteItem(item: PantryItem)
 
-    @Query("DELETE FROM pantry_items WHERE id LIKE 'local_%' AND barcode = :barcode")
-    suspend fun deleteLocalItemsByBarcode(barcode: String)
+    /**
+     * Removes unsynced local copies of a product at one location only, so other placements of the
+     * same product on different shelves/zones are left alone.
+     */
+    @Query("DELETE FROM pantry_items WHERE id LIKE 'local_%' AND barcode = :barcode AND shelf_number = :shelfNumber AND zone_index = :zoneIndex")
+    suspend fun deleteLocalItemsByBarcodeAtLocation(barcode: String, shelfNumber: Int, zoneIndex: Int)
 
     @Query("DELETE FROM pantry_items WHERE id = :id OR (:id = '' AND barcode = :barcode)")
     suspend fun deleteByIdOrBarcode(id: String, barcode: String? = null)

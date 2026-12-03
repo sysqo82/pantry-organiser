@@ -287,7 +287,27 @@ class DashboardViewModel @Inject constructor(
                 unitsPerPack = inferredUnits
             )
 
-            val itemToSave = if (existingItem != null && existingItem.isAssigned && !isPastItem) {
+            // An item already on a shelf is only restocked in place when the chosen location matches.
+            // Choosing a different shelf/zone creates an additional placement of the same product there
+            // (or restocks the placement already at that location) instead of moving the existing one.
+            val isShelvedExisting = existingItem != null && existingItem.isAssigned && !isPastItem
+            val restockTarget: PantryItem? = when {
+                !isShelvedExisting -> null
+                existingItem!!.shelfNumber == shelf && existingItem.zoneIndex == zone -> existingItem
+                else -> {
+                    val allItems = pantryRepository.allItems.firstOrNull() ?: emptyList()
+                    val barcode = syncItem.barcode.ifBlank { existingItem.barcode.orEmpty() }
+                    allItems.find {
+                        it.isAssigned && it.id != existingItem.id &&
+                            it.shelfNumber == shelf && it.zoneIndex == zone &&
+                            (if (barcode.isNotBlank()) it.barcode == barcode else it.name == existingItem.name)
+                    }
+                }
+            }
+            val isNewPlacement = isShelvedExisting && restockTarget == null
+
+            val itemToSave = if (restockTarget != null) {
+                val existingItem = restockTarget
                 val updatedType = if (determinedType == TrackingType.DISCRETE_COUNT && inferredUnits > 1) TrackingType.DISCRETE_COUNT else existingItem.trackingType
                 val updatedUnits = if (inferredUnits > 1) inferredUnits else existingItem.unitsPerPack
 
@@ -341,14 +361,22 @@ class DashboardViewModel @Inject constructor(
                     )
                 }
             } else {
-                val initialSealed = if (determinedType == TrackingType.DISCRETE_COUNT) {
-                    if (inferredUnits > 1) maxOf(0, quantityToAdd - 1) else quantityToAdd
+                // A new placement keeps the product's existing tracking settings so both locations count alike.
+                val placementType = if (isNewPlacement) existingItem!!.trackingType else determinedType
+                val placementUnits = if (isNewPlacement) existingItem!!.unitsPerPack else inferredUnits
+
+                val initialSealed = if (placementType == TrackingType.DISCRETE_COUNT) {
+                    if (placementUnits > 1) maxOf(0, quantityToAdd - 1) else quantityToAdd
                 } else {
                     maxOf(0, quantityToAdd - 1)
                 }
 
                 val targetId = if (isPastItem) {
                     "local_" + UUID.randomUUID().toString()
+                } else if (isNewPlacement) {
+                    // Never reuse the existing placement's id, or the save would move it.
+                    syncItem.itemId.takeIf { it.isNotBlank() && !it.startsWith("local_") && it != existingItem!!.id }
+                        ?: ("local_" + UUID.randomUUID().toString())
                 } else {
                     existingItem?.id?.takeIf { it.isNotBlank() && !it.startsWith("local_") && !it.startsWith("past_") }
                         ?: syncItem.itemId.takeIf { it.isNotBlank() && !it.startsWith("local_") }
@@ -378,24 +406,37 @@ class DashboardViewModel @Inject constructor(
                     localImageUri = effectiveLocalImageUri,
                     shelfNumber = shelf,
                     zoneIndex = zone,
-                    trackingType = determinedType,
+                    trackingType = placementType,
                     sealedCount = initialSealed,
-                    unitsPerPack = inferredUnits,
-                    activeCount = inferredUnits,
+                    unitsPerPack = placementUnits,
+                    activeCount = placementUnits,
                     activeFill = if (isPastItem) FillLevel.FULL else fillLevel,
                     isAssigned = true, // Assigned!
-                    createdAt = existingItem?.createdAt ?: System.currentTimeMillis(),
+                    createdAt = if (isNewPlacement) System.currentTimeMillis() else existingItem?.createdAt ?: System.currentTimeMillis(),
                     updatedAt = System.currentTimeMillis()
                 )
             }
 
-            if (existingItem != null && !isPastItem) {
-                pantryRepository.updateItem(itemToSave)
-            } else {
+            if (isNewPlacement || existingItem == null || isPastItem) {
                 pantryRepository.addItem(itemToSave)
+            } else {
+                pantryRepository.updateItem(itemToSave)
             }
 
-            if (existingItem != null && syncItem.itemId.isNotBlank() && syncItem.itemId != existingItem.id) {
+            // The product is back in the pantry, so clear ALL of its past records (one per former placement),
+            // not just the one at the location it was added to. Otherwise the others stay on the list forever.
+            val savedBarcode = itemToSave.barcode?.takeIf { it.isNotBlank() }
+            if (savedBarcode != null) {
+                pantryRepository.removeAllPastItemsForBarcode(savedBarcode)
+            } else if (isPastItem && existingItem != null) {
+                // No barcode to match on: clear the specific past record it was re-added from.
+                pantryRepository.removePastItem(existingItem.id)
+            }
+
+            // Remove the unassigned placeholder the scan created, unless it became the saved item.
+            if (existingItem != null && syncItem.itemId.isNotBlank() &&
+                syncItem.itemId != itemToSave.id && syncItem.itemId != existingItem.id
+            ) {
                 pantryRepository.deleteItem(PantryItem(id = syncItem.itemId, name = "", shelfNumber = 1, zoneIndex = 1))
             }
 

@@ -219,6 +219,58 @@ class IngestionViewModelTest {
     }
 
     @Test
+    fun `removeScannedItem removes only the misread barcode and keeps the rest`() = runTest {
+        viewModel.setMode(IngestionMode.INSERT)
+        coEvery { offRepository.getProduct(any()) } returns null
+
+        barcodeFlow.emit("5010067349504")
+        testDispatcher.scheduler.advanceUntilIdle()
+        barcodeFlow.emit("5010067349511")
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(2, viewModel.uiState.value.scannedItems.size)
+
+        viewModel.removeScannedItem("5010067349511")
+
+        val scanned = viewModel.uiState.value.scannedItems
+        assertEquals(listOf("5010067349504"), scanned.map { it.barcode })
+        assertEquals(IngestionMode.INSERT, viewModel.uiState.value.mode)
+    }
+
+    @Test
+    fun `removed barcode can be scanned again without being flagged as duplicate`() = runTest {
+        viewModel.setMode(IngestionMode.INSERT)
+        coEvery { offRepository.getProduct(any()) } returns null
+
+        barcodeFlow.emit("5010067349504")
+        testDispatcher.scheduler.advanceUntilIdle()
+        viewModel.removeScannedItem("5010067349504")
+
+        barcodeFlow.emit("5010067349504")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(1, viewModel.uiState.value.scannedItems.size)
+        verify(exactly = 0) { feedbackController.signalDuplicate() }
+    }
+
+    @Test
+    fun `clearScannedItems empties the scan list without sending anything`() = runTest {
+        viewModel.setMode(IngestionMode.INSERT)
+        coEvery { offRepository.getProduct(any()) } returns null
+
+        barcodeFlow.emit("5010067349504")
+        testDispatcher.scheduler.advanceUntilIdle()
+        barcodeFlow.emit("5010067349511")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.clearScannedItems()
+
+        val state = viewModel.uiState.value
+        assertTrue(state.scannedItems.isEmpty())
+        assertEquals(IngestionMode.INSERT, state.mode)
+        coVerify(exactly = 0) { syncService.dispatchBatch(any()) }
+    }
+
+    @Test
     fun `startRealtimeSync waits for login and loads items once logged in`() = runTest {
         val loggedIn = kotlinx.coroutines.flow.MutableStateFlow(false)
         val authRepository = mockk<com.pantry.organiser.core.network.AuthRepository>(relaxed = true)

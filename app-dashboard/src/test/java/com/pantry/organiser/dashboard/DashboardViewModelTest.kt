@@ -223,6 +223,171 @@ class DashboardViewModelTest {
         assertEquals(2, updated.zoneIndex)
     }
 
+    private val shelvedSugar = PantryItem(
+        id = "sugar_s1m",
+        name = "Icing Sugar",
+        barcode = "5010067349504",
+        shelfNumber = 1,
+        zoneIndex = 2,
+        trackingType = TrackingType.DISCRETE_COUNT,
+        unitsPerPack = 1,
+        activeCount = 1,
+        sealedCount = 0,
+        isAssigned = true
+    )
+
+    private val sugarSyncItem = SyncQueueItem(
+        id = "sq_sugar",
+        itemId = "placeholder_sugar",
+        barcode = "5010067349504",
+        scannedAt = 1000L,
+        batchId = "batch1",
+        productName = "Icing Sugar"
+    )
+
+    @Test
+    fun `saveEnrichedItem on a different shelf creates a new placement and leaves the existing one in place`() = runTest {
+        every { pantryRepository.allItems } returns flowOf(listOf(shelvedSugar))
+        val vm = DashboardViewModel(syncQueueRepository, pantryRepository, openFoodFactsProber, authRepository)
+        val addSlot = slot<PantryItem>()
+        coEvery { pantryRepository.addItem(capture(addSlot)) } returns Unit
+
+        vm.saveEnrichedItem(
+            syncItem = sugarSyncItem,
+            existingItem = shelvedSugar,
+            shelf = 3,
+            zone = 1,
+            quantityToAdd = 1,
+            fillLevel = FillLevel.FULL
+        )
+
+        coVerify(exactly = 0) { pantryRepository.updateItem(any()) }
+        coVerify(exactly = 0) { pantryRepository.deleteItem(match { it.id == "sugar_s1m" }) }
+        val added = addSlot.captured
+        assertNotEquals("sugar_s1m", added.id)
+        assertEquals("Icing Sugar", added.name)
+        assertEquals("5010067349504", added.barcode)
+        assertEquals(3, added.shelfNumber)
+        assertEquals(1, added.zoneIndex)
+        assertTrue(added.isAssigned)
+        assertEquals(TrackingType.DISCRETE_COUNT, added.trackingType)
+        coVerify(exactly = 1) { syncQueueRepository.markAsProcessed("sq_sugar") }
+    }
+
+    @Test
+    fun `saveEnrichedItem on the existing item's own location restocks it in place`() = runTest {
+        every { pantryRepository.allItems } returns flowOf(listOf(shelvedSugar))
+        val vm = DashboardViewModel(syncQueueRepository, pantryRepository, openFoodFactsProber, authRepository)
+        val updateSlot = slot<PantryItem>()
+        coEvery { pantryRepository.updateItem(capture(updateSlot)) } returns Unit
+
+        vm.saveEnrichedItem(
+            syncItem = sugarSyncItem,
+            existingItem = shelvedSugar,
+            shelf = 1,
+            zone = 2,
+            quantityToAdd = 1,
+            fillLevel = FillLevel.FULL
+        )
+
+        coVerify(exactly = 0) { pantryRepository.addItem(any()) }
+        assertEquals("sugar_s1m", updateSlot.captured.id)
+        assertEquals(1, updateSlot.captured.sealedCount)
+    }
+
+    @Test
+    fun `saveEnrichedItem on a location that already holds the product restocks that placement`() = runTest {
+        val secondPlacement = shelvedSugar.copy(id = "sugar_s3l", shelfNumber = 3, zoneIndex = 1)
+        every { pantryRepository.allItems } returns flowOf(listOf(shelvedSugar, secondPlacement))
+        val vm = DashboardViewModel(syncQueueRepository, pantryRepository, openFoodFactsProber, authRepository)
+        val updateSlot = slot<PantryItem>()
+        coEvery { pantryRepository.updateItem(capture(updateSlot)) } returns Unit
+
+        vm.saveEnrichedItem(
+            syncItem = sugarSyncItem,
+            existingItem = shelvedSugar,
+            shelf = 3,
+            zone = 1,
+            quantityToAdd = 1,
+            fillLevel = FillLevel.FULL
+        )
+
+        coVerify(exactly = 0) { pantryRepository.addItem(any()) }
+        coVerify(exactly = 1) { pantryRepository.updateItem(any()) }
+        val updated = updateSlot.captured
+        assertEquals("sugar_s3l", updated.id)
+        assertEquals(3, updated.shelfNumber)
+        assertEquals(1, updated.zoneIndex)
+        assertEquals(1, updated.sealedCount)
+    }
+
+    @Test
+    fun `scanning a product back in with two past records clears both from the past list`() = runTest {
+        val pastS5 = PastItem(id = "past_sugar_s5r", name = "Icing Sugar", barcode = "5010067349504", shelfNumber = 5, zoneIndex = 3)
+        every { pantryRepository.allItems } returns flowOf(emptyList())
+        coEvery { pantryRepository.getPastItemByBarcode("5010067349504") } returns pastS5
+
+        viewModel.processItem(sugarSyncItem) // 1-Tap intake from the scanner
+
+        coVerify(exactly = 1) { pantryRepository.addItem(match { it.shelfNumber == 5 && it.zoneIndex == 3 }) }
+        coVerify(exactly = 1) { pantryRepository.removeAllPastItemsForBarcode("5010067349504") }
+    }
+
+    @Test
+    fun `re-adding a past item to a different location clears all its past records`() = runTest {
+        val pastAsPantry = shelvedSugar.copy(id = "past_sugar_s5r", shelfNumber = 5, zoneIndex = 3, isAssigned = false)
+
+        viewModel.saveEnrichedItem(
+            syncItem = sugarSyncItem,
+            existingItem = pastAsPantry,
+            shelf = 2,
+            zone = 1,
+            quantityToAdd = 1,
+            fillLevel = FillLevel.FULL,
+            isPastItem = true
+        )
+
+        coVerify(exactly = 1) { pantryRepository.addItem(match { it.shelfNumber == 2 && it.zoneIndex == 1 }) }
+        coVerify(exactly = 1) { pantryRepository.removeAllPastItemsForBarcode("5010067349504") }
+    }
+
+    @Test
+    fun `restocking a product already on a shelf also clears leftover past records`() = runTest {
+        every { pantryRepository.allItems } returns flowOf(listOf(shelvedSugar))
+        val vm = DashboardViewModel(syncQueueRepository, pantryRepository, openFoodFactsProber, authRepository)
+
+        vm.saveEnrichedItem(
+            syncItem = sugarSyncItem,
+            existingItem = shelvedSugar,
+            shelf = 1,
+            zone = 2,
+            quantityToAdd = 1,
+            fillLevel = FillLevel.FULL
+        )
+
+        coVerify(exactly = 1) { pantryRepository.updateItem(any()) }
+        coVerify(exactly = 1) { pantryRepository.removeAllPastItemsForBarcode("5010067349504") }
+    }
+
+    @Test
+    fun `re-adding a past item without a barcode clears the specific record it came from`() = runTest {
+        val pastNoBarcode = PantryItem(id = "past_apples", name = "Apples", barcode = null, shelfNumber = 2, zoneIndex = 2, isAssigned = false)
+        val syncNoBarcode = sugarSyncItem.copy(id = "sq_apples", barcode = "", itemId = "", productName = "Apples")
+
+        viewModel.saveEnrichedItem(
+            syncItem = syncNoBarcode,
+            existingItem = pastNoBarcode,
+            shelf = 2,
+            zone = 2,
+            quantityToAdd = 1,
+            fillLevel = FillLevel.FULL,
+            isPastItem = true
+        )
+
+        coVerify(exactly = 1) { pantryRepository.removePastItem("past_apples") }
+        coVerify(exactly = 0) { pantryRepository.removeAllPastItemsForBarcode(any()) }
+    }
+
     @Test
     fun `probeOpenFoodFacts triggers prober and updates probeMessage in state`() = runTest {
         coEvery { openFoodFactsProber.probeAndSync() } returns 2
