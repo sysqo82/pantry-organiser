@@ -14,8 +14,8 @@ android {
         applicationId = "com.pantry.organiser"
         minSdk = 24
         targetSdk = 35
-        versionCode = 22
-        versionName = "2.20"
+        versionCode = 23
+        versionName = "2.21"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

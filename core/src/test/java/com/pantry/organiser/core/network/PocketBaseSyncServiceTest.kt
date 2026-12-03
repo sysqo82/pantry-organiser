@@ -273,4 +273,71 @@ class PocketBaseSyncServiceTest {
 
         assert(callCount > 0)
     }
+
+    /**
+     * Every realtime connection is subscribed to batch_payloads, pantry_items and past_items at once, so each
+     * observer sees the other collections' events on its stream and must ignore them.
+     */
+    private fun serviceStreaming(vararg events: Pair<String, String>): PocketBaseSyncService {
+        val sse = buildString {
+            append("data: {\"clientId\":\"test-client-id\"}\n\n")
+            events.forEach { (action, record) ->
+                append("data: {\"action\":\"$action\",\"record\":$record}\n\n")
+            }
+        }
+        val mockEngine = MockEngine { request ->
+            if (request.url.encodedPath == "/api/realtime" && request.method == HttpMethod.Get) {
+                respond(sse, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream"))
+            } else {
+                respondOk()
+            }
+        }
+        val client = HttpClient(mockEngine) {
+            install(ContentNegotiation) { json() }
+            install(HttpTimeout)
+        }
+        val mockAuthRepo = mockk<AuthRepository>(relaxed = true)
+        every { mockAuthRepo.getToken() } returns "mock_token"
+        return PocketBaseSyncService(client, baseUrl, mockAuthRepo)
+    }
+
+    private val batchRecord =
+        """{"collectionName":"batch_payloads","id":"ph5lvz8nrh5b6d5","pantryId":"default-pantry","items":[{"barcode":"5011157996738"}],"timestamp":1795800055146}"""
+    private val pantryRecord =
+        """{"collectionName":"pantry_items","id":"pantryitem00001","name":"Basmati Rice","barcode":"5011157996738","sealed_count":2}"""
+    private val pastRecord =
+        """{"collectionName":"past_items","id":"pastitem0000001","name":"Olive Oil","barcode":"123123123"}"""
+
+    @Test
+    fun `observePantryItems ignores batch_payloads and past_items events`() = runTest {
+        val service = serviceStreaming(
+            "create" to batchRecord,
+            "create" to pastRecord,
+            "delete" to pastRecord,
+            "update" to pantryRecord
+        )
+
+        service.observePantryItems(pantryId).test {
+            val item = awaitItem()
+            assertEquals("pantryitem00001", item.id)
+            assertEquals("Basmati Rice", item.name)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `observePastItems ignores batch_payloads and pantry_items events`() = runTest {
+        val service = serviceStreaming(
+            "create" to batchRecord,
+            "update" to pantryRecord,
+            "create" to pastRecord
+        )
+
+        service.observePastItems(pantryId).test {
+            val item = awaitItem()
+            assertEquals("pastitem0000001", item.id)
+            assertEquals("Olive Oil", item.name)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
 }

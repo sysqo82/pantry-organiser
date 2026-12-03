@@ -184,6 +184,7 @@ class PocketBaseSyncService(
                                         }
                                     } else {
                                         val event = json.decodeFromJsonElement<RealtimeEvent>(element)
+                                        if (!event.isFrom("batch_payloads")) continue
                                         if (event.action == "create" || event.action == "update") {
                                             remoteLogger.d("PocketBaseSync", "RAW BATCH PAYLOAD JSON: ${event.record}")
                                             val payload = json.decodeFromJsonElement<BatchPayload>(event.record)
@@ -609,6 +610,7 @@ class PocketBaseSyncService(
                                         }
                                     } else {
                                         val event = json.decodeFromJsonElement<RealtimeEvent>(element)
+                                        if (!event.isFrom("pantry_items")) continue
                                         if (event.action == "create" || event.action == "update") {
                                             val pbItem = json.decodeFromJsonElement<PocketBasePantryItem>(event.record)
                                             remoteLogger.d("PocketBaseSync", "Received realtime pantry_item update: ${pbItem.id} (action: ${event.action})")
@@ -707,6 +709,7 @@ class PocketBaseSyncService(
                                         }
                                     } else {
                                         val event = json.decodeFromJsonElement<RealtimeEvent>(element)
+                                        if (!event.isFrom("past_items")) continue
                                         if (event.action == "create" || event.action == "update" || event.action == "delete") {
                                             val pbItem = json.decodeFromJsonElement<PocketBasePantryItem>(event.record)
                                             remoteLogger.d("PocketBaseSync", "Received realtime past_item update: ${pbItem.id}")
@@ -744,6 +747,16 @@ class PocketBaseSyncService(
                 delay(10000)
             }
         }
+    }
+
+    /**
+     * Each realtime connection is subscribed to every collection (see [subscribeMultiplexed]), so an observer
+     * receives the other collections' events too. Only accept events whose record belongs to [collection];
+     * records without a `collectionName` are accepted for backward compatibility.
+     */
+    private fun RealtimeEvent.isFrom(collection: String): Boolean {
+        val name = (record as? JsonObject)?.get("collectionName")?.jsonPrimitive?.contentOrNull
+        return name == null || name == collection
     }
 
     private fun isStreamReset(e: Throwable): Boolean {
