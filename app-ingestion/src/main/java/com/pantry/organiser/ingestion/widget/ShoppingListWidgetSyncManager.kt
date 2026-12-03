@@ -61,8 +61,8 @@ class ShoppingListWidgetSyncManager @Inject constructor(
 
             syncService.dispatchBatch(payload)
 
-            // 2. Remove item from past_items
-            syncService.deletePastItem(item.id)
+            // 2. Remove the product from past_items (all of its former placements)
+            deletePastItemGroup(item.id, pantryId)
 
             // 3. Re-fetch and update widget state with feedback
             val updatedPastItems = syncService.fetchPastItems(pantryId)
@@ -90,8 +90,8 @@ class ShoppingListWidgetSyncManager @Inject constructor(
         pantryId: String = "default-pantry"
     ): Boolean {
         return try {
-            // Remove item directly from past_items DB
-            syncService.deletePastItem(itemId)
+            // Remove the product from past_items DB (all of its former placements)
+            deletePastItemGroup(itemId, pantryId)
 
             // Re-fetch and update widget state
             val updatedPastItems = syncService.fetchPastItems(pantryId)
@@ -149,12 +149,30 @@ class ShoppingListWidgetSyncManager @Inject constructor(
         }
     }
 
+    /**
+     * A product removed from several shelves has one past record per placement, but the widget shows it once.
+     * Deletes every past record grouped under the widget entry so it doesn't reappear on the next refresh.
+     */
+    internal suspend fun deletePastItemGroup(itemId: String, pantryId: String) {
+        val pastItems = syncService.fetchPastItems(pantryId)
+        val target = pastItems.find { it.id == itemId }
+        val idsToDelete = if (target == null) {
+            listOf(itemId)
+        } else {
+            val key = shoppingKey(target)
+            pastItems.filter { shoppingKey(it) == key }.map { it.id }
+        }
+        idsToDelete.forEach { syncService.deletePastItem(it) }
+    }
+
     companion object {
+        /** One shopping-list entry per product: grouped by barcode, or by name when there is no barcode. */
+        fun shoppingKey(item: PastItem): String =
+            item.barcode?.takeIf { it.isNotBlank() } ?: item.name.trim().lowercase()
+
         fun processPastItemsForWidget(items: List<PastItem>): List<WidgetShoppingItem> {
             return items
-                .distinctBy { item ->
-                    item.barcode?.takeIf { it.isNotBlank() } ?: item.name.trim().lowercase()
-                }
+                .distinctBy { shoppingKey(it) }
                 .sortedBy { it.name.lowercase() }
                 .map {
                     WidgetShoppingItem(

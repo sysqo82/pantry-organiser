@@ -66,12 +66,14 @@ class PantryRepository @Inject constructor(
                 }
 
                 if (remoteItems.isNotEmpty()) {
-                    // Consolidate duplicate assigned items sharing the same barcode
+                    // Consolidate duplicate assigned items sharing the same barcode AND location.
+                    // The same product placed on different shelves/zones is intentional and kept separate.
                     val assignedDupes = remoteItems.filter { it.isAssigned && !it.barcode.isNullOrBlank() }
-                        .groupBy { it.barcode!! }
+                        .groupBy { Triple(it.barcode!!, it.shelfNumber, it.zoneIndex) }
                         .filter { it.value.size > 1 }
 
-                    assignedDupes.forEach { (barcode, dupes) ->
+                    assignedDupes.forEach { (key, dupes) ->
+                        val barcode = key.first
                         val primary = dupes.maxByOrNull { it.totalDisplayCount } ?: dupes.first()
                         val extras = dupes.filter { it.id != primary.id }
 
@@ -154,7 +156,7 @@ class PantryRepository @Inject constructor(
                     pantryDao.deleteItem(remoteItem)
                 } else {
                     remoteItem.barcode?.takeIf { it.isNotBlank() }?.let { barcode ->
-                        pantryDao.deleteLocalItemsByBarcode(barcode)
+                        pantryDao.deleteLocalItemsByBarcodeAtLocation(barcode, remoteItem.shelfNumber, remoteItem.zoneIndex)
                     }
                     mergeAndInsert(remoteItem)
                 }
@@ -178,13 +180,13 @@ class PantryRepository @Inject constructor(
         } else item
 
         pantryDao.insertItem(safeItem)
-        safeItem.barcode?.let { removeFromPastItems(it) }
+        safeItem.barcode?.let { removeFromPastItems(it, safeItem.shelfNumber, safeItem.zoneIndex) }
         scope.launch {
             val created = syncService.createPantryItem(safeItem)
             if (created != null && created.id != safeItem.id) {
                 pantryDao.deleteItem(safeItem)
                 safeItem.barcode?.takeIf { it.isNotBlank() }?.let { barcode ->
-                    pantryDao.deleteLocalItemsByBarcode(barcode)
+                    pantryDao.deleteLocalItemsByBarcodeAtLocation(barcode, created.shelfNumber, created.zoneIndex)
                 }
                 pantryDao.insertItem(created)
             }
@@ -194,7 +196,7 @@ class PantryRepository @Inject constructor(
     suspend fun updateItem(item: PantryItem) {
         Log.d("PantryRepo", "updateItem called for ${item.name} (${item.id}): trackingType=${item.trackingType}, updatedAt=${item.updatedAt}")
         pantryDao.updateItem(item)
-        item.barcode?.let { removeFromPastItems(it) }
+        item.barcode?.let { removeFromPastItems(it, item.shelfNumber, item.zoneIndex) }
         scope.launch {
             val updated = syncService.updatePantryItem(item)
             if (updated != null) {
@@ -222,15 +224,19 @@ class PantryRepository @Inject constructor(
             isAssigned = false,
             updatedAt = System.currentTimeMillis()
         )
+        // Replace only an earlier past record of the same product at the same location; past records of
+        // other placements (same barcode, different shelf/zone) are kept.
+        item.barcode?.takeIf { it.isNotBlank() }?.let { bc ->
+            pastItemDao.deletePastItemsByBarcodeAtLocation(bc, item.shelfNumber, item.zoneIndex)
+        }
         pastItemDao.insertPastItem(pastItem)
         scope.launch {
             syncService.deletePantryItem(item.id)
 
-            // Delete any existing duplicate past items on server before creating new past item
             item.barcode?.takeIf { it.isNotBlank() }?.let { bc ->
                 try {
                     val remotePastItems = syncService.fetchPastItems()
-                    remotePastItems.filter { it.barcode == bc }.forEach { existing ->
+                    remotePastItems.filter { it.isSamePlacement(bc, item.shelfNumber, item.zoneIndex) }.forEach { existing ->
                         syncService.deletePastItem(existing.id)
                     }
                 } catch (_: Exception) {}
@@ -253,17 +259,23 @@ class PantryRepository @Inject constructor(
         return pastItemDao.getPastItemByBarcode(barcode)
     }
 
-    suspend fun removeFromPastItems(barcode: String) {
+    /**
+     * Removes the past record(s) of a product at one location, because that placement is stocked again.
+     * Past records of the same product at other locations are left alone.
+     */
+    suspend fun removeFromPastItems(barcode: String, shelfNumber: Int, zoneIndex: Int) {
         if (barcode.isBlank()) return
-        val existingPastItem = pastItemDao.getPastItemByBarcode(barcode)
-        pastItemDao.deletePastItemByBarcode(barcode)
+        val existingPastItems = pastItemDao.getPastItemsByBarcodeAtLocation(barcode, shelfNumber, zoneIndex)
+        pastItemDao.deletePastItemsByBarcodeAtLocation(barcode, shelfNumber, zoneIndex)
         scope.launch {
-            if (existingPastItem != null && existingPastItem.id.isNotBlank() && !existingPastItem.id.startsWith("local_")) {
-                syncService.deletePastItem(existingPastItem.id)
+            existingPastItems.forEach { existing ->
+                if (existing.id.isNotBlank() && !existing.id.startsWith("local_")) {
+                    syncService.deletePastItem(existing.id)
+                }
             }
             try {
                 val remotePastItems = syncService.fetchPastItems()
-                remotePastItems.filter { it.barcode == barcode }.forEach { remote ->
+                remotePastItems.filter { it.isSamePlacement(barcode, shelfNumber, zoneIndex) }.forEach { remote ->
                     if (remote.id.isNotBlank() && !remote.id.startsWith("local_")) {
                         syncService.deletePastItem(remote.id)
                     }
@@ -273,4 +285,34 @@ class PantryRepository @Inject constructor(
             }
         }
     }
+
+    /**
+     * Removes every past record of a product (all former placements), locally and on the server.
+     * Used when the product is added back to the pantry, so no leftover record stays on the past list.
+     */
+    suspend fun removeAllPastItemsForBarcode(barcode: String) {
+        if (barcode.isBlank()) return
+        pastItemDao.deletePastItemsByBarcode(barcode)
+        scope.launch {
+            try {
+                syncService.fetchPastItems()
+                    .filter { it.barcode == barcode && it.id.isNotBlank() && !it.id.startsWith("local_") }
+                    .forEach { syncService.deletePastItem(it.id) }
+            } catch (e: Exception) {
+                Log.e("PantryRepo", "Failed clearing remote past items for $barcode: ${e.message}")
+            }
+        }
+    }
+
+    /** Removes one specific past record, e.g. the one a product was just re-added from. */
+    suspend fun removePastItem(pastItemId: String) {
+        if (pastItemId.isBlank()) return
+        pastItemDao.deleteByIdOrBarcode(pastItemId)
+        if (!pastItemId.startsWith("local_")) {
+            scope.launch { syncService.deletePastItem(pastItemId) }
+        }
+    }
+
+    private fun PastItem.isSamePlacement(barcode: String, shelfNumber: Int, zoneIndex: Int): Boolean =
+        this.barcode == barcode && this.shelfNumber == shelfNumber && this.zoneIndex == zoneIndex
 }

@@ -24,6 +24,17 @@ import com.pantry.organiser.core.model.PantryConstants
 import com.pantry.organiser.core.model.PantryItem
 import com.pantry.organiser.dashboard.ui.components.ProductThumbnail
 
+/**
+ * Items that occupy a shelf cell, using the same rule as the stock list: shelved (assigned) and in stock.
+ * Unshelved scan placeholders and used-up rows are not counted.
+ */
+internal fun itemsInShelfCell(items: List<PantryItem>, shelfNumber: Int, zoneIndex: Int): List<PantryItem> =
+    items.filter { it.isAssigned && it.hasStock && it.shelfNumber == shelfNumber && it.zoneIndex == zoneIndex }
+
+/** Cell label with its item count, e.g. "S4-R (1)". Only an empty cell shows the bare label. */
+internal fun shelfCellLabel(label: String, itemCount: Int): String =
+    if (itemCount > 0) "$label ($itemCount)" else label
+
 @Composable
 fun PantryShelfGrid(
     selectedCell: Pair<Int, Int>?,
@@ -58,7 +69,7 @@ fun PantryShelfGrid(
                             highlightedItem.zoneIndex == zoneIndex) ||
                             highlightedShelves.contains(shelfNumber to zoneIndex)
 
-                    val itemsInCell = pantryItems.filter { it.shelfNumber == shelfNumber && it.zoneIndex == zoneIndex }
+                    val itemsInCell = itemsInShelfCell(pantryItems, shelfNumber, zoneIndex)
                     val displayItem = if (showThumbnails) {
                         highlightedItem.takeIf { isHighlightedLocation } ?: itemsInCell.firstOrNull()
                     } else null
@@ -141,7 +152,7 @@ fun ShelfCell(
             modifier = Modifier.align(Alignment.BottomStart)
         ) {
             Text(
-                text = if (itemCount > 1) "$label ($itemCount)" else label,
+                text = shelfCellLabel(label, itemCount),
                 color = if (isShowingItem) Color.White
                 else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),

@@ -177,4 +177,28 @@ class ShoppingListSyncWorkerTest {
         assertEquals(1, pastItemsAfter.size)
         assertEquals("Bread", pastItemsAfter[0].name)
     }
+
+    @Test
+    fun `deletePastItemGroup removes every former placement of the product so it leaves the shopping list`() = runBlocking {
+        val fakeSync = FakeSyncService()
+        fakeSync.pastItems.add(PastItem(id = "past_3", name = "Milk", barcode = "123", shelfNumber = 5, zoneIndex = 3))
+        val manager = ShoppingListWidgetSyncManager(fakeSync)
+
+        manager.deletePastItemGroup("past_1", "default-pantry")
+
+        assertEquals(setOf("past_1", "past_3"), fakeSync.deletedPastItemIds.toSet())
+        val remaining = ShoppingListWidgetSyncManager.processPastItemsForWidget(fakeSync.fetchPastItems("default-pantry"))
+        assertEquals(listOf("Bread"), remaining.map { it.name })
+    }
+
+    @Test
+    fun `deletePastItemGroup still deletes the id when it is no longer on the server list`() = runBlocking {
+        val fakeSync = FakeSyncService()
+        val manager = ShoppingListWidgetSyncManager(fakeSync)
+
+        manager.deletePastItemGroup("already_gone", "default-pantry")
+
+        assertEquals(listOf("already_gone"), fakeSync.deletedPastItemIds)
+        assertEquals(2, fakeSync.pastItems.size)
+    }
 }

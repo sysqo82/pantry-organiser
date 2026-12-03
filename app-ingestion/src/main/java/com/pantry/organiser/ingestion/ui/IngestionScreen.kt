@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocationOn
@@ -617,14 +618,52 @@ fun IngestionScreen(
                         Spacer(modifier = Modifier.weight(1f))
 
                         if (uiState.mode == IngestionMode.INSERT) {
+                            if (uiState.scannedItems.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        onClick = { viewModel.clearScannedItems() },
+                                        enabled = !uiState.isSending
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = null, tint = Color.White)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Clear all", color = Color.White)
+                                    }
+                                }
+                            }
+
                             Surface(
                                 modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp),
                                 color = Color.Black.copy(alpha = 0.5f),
                                 shape = MaterialTheme.shapes.medium
                             ) {
                                 LazyColumn(modifier = Modifier.padding(8.dp), reverseLayout = true) {
-                                    items(uiState.scannedItems) { item ->
-                                        Text("Scanned: ${item.barcode}", color = Color.White)
+                                    items(uiState.scannedItems, key = { it.barcode }) { item ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Scanned: ${item.barcode}", color = Color.White)
+                                                Text(
+                                                    item.productName,
+                                                    color = Color.White.copy(alpha = 0.7f),
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { viewModel.removeScannedItem(item.barcode) },
+                                                enabled = !uiState.isSending
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Clear,
+                                                    contentDescription = "Remove ${item.barcode}",
+                                                    tint = Color.White
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

@@ -369,6 +369,18 @@ class IngestionViewModel @Inject constructor(
         }
     }
 
+    /** Removes a single (e.g. misread) barcode from the continuous-scan list before sending. */
+    fun removeScannedItem(barcode: String) {
+        _uiState.update { state ->
+            state.copy(scannedItems = state.scannedItems.filterNot { it.barcode == barcode })
+        }
+    }
+
+    /** Discards every barcode in the continuous-scan list without sending anything. */
+    fun clearScannedItems() {
+        _uiState.update { it.copy(scannedItems = emptyList()) }
+    }
+
     fun clearCheckedNotFound() {
         _uiState.update { state ->
             val assignedItems = state.allPantryItems.filter { it.isAssigned && it.hasStock && it.sealedCount >= 0 }.sortPantryItems()
